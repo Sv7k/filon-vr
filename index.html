@@ -11,7 +11,7 @@ button{padding:12px;border:0;border-radius:8px;background:#ffd166;font-weight:bo
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 </head><body>
-<div id="inv"></div>
+<div id="inv"></div><div id="net" style="position:fixed;left:8px;bottom:130px;color:#7dff9a;background:#0009;padding:6px;border-radius:8px">Connexion...</div>
 <div id="bar"><button id="bm">Panneau (M)</button><button id="bg">Prendre/Lâcher (E)</button><button id="bf">Avancer</button><button id="bu">Sauter</button><button id="bd">Descendre</button></div>
 <div id="menu"></div>
 <script type="module">
@@ -106,17 +106,21 @@ for(let i=0;i<6;i++) block(-8+i*1.6,.4+i*.5,6,1.4,.3,1.4,0x7a5c43);
 
 const ORES={Ambre:{color:0xff6a10,hp:3},Pierre:{color:0x6b4a3a,hp:2},Rubis:{color:0xe8200c,hp:4},Or:{color:0xffc21a,hp:5}};
 const inv={Ambre:0,Pierre:0,Rubis:0,Or:0};
-function spawnMine(){
+let mineSeed=1,nextId=0;const broken=new Set();
+function spawnMine(seed=mineSeed){
+  mineSeed=seed;nextId=0;broken.clear();let n0=seed;
+  const rnd=()=>(n0=(n0*16807)%2147483647)/2147483647;
+  for(let i=0;i<5;i++)rnd();
   for(let i=solids.length-1;i>=0;i--) if(solids[i].ore){scene.remove(solids[i].mesh);solids.splice(i,1);}
-  const add=(x,y,z)=>{const r=Math.random(),n=r<.6?'Ambre':r<.75?'Pierre':r<.9?'Rubis':'Or';
-    block(x,y,z,.98,.98,.98,ORES[n].color,{...ORES[n],name:n});};
+  const add=(x,y,z)=>{const r=rnd(),n=r<.6?'Ambre':r<.75?'Pierre':r<.9?'Rubis':'Or';
+    block(x,y,z,.98,.98,.98,ORES[n].color,{...ORES[n],name:n}).id=nextId++;};
   for(let x=-12;x<=12;x++) for(let y=0;y<4;y++) add(x,.5+y,-18-(y>1?1:0));
   for(const side of [-18,18]) for(let z=-10;z<=8;z++) for(let y=0;y<3;y++) add(side,.5+y,z);
 }
 spawnMine();
 
 const S={spam:false,fly:false,moon:false,fast:false,giant:false,stick:false};
-function hud(){document.getElementById('inv').textContent='v12 - dans le sac\n'+Object.entries(inv).map(([k,v])=>k+' : '+v).join('\n');draw();labelBags();}
+function hud(){document.getElementById('inv').textContent='v13 - dans le sac\n'+Object.entries(inv).map(([k,v])=>k+' : '+v).join('\n');draw();labelBags();}
 const ACTIONS=[
  ['Voler',()=>S.fly=!S.fly,'fly'],
  ['Dupliquer les matériaux',()=>{for(const k in inv)inv[k]*=2;}],
@@ -128,7 +132,7 @@ const ACTIONS=[
  ['Super vitesse',()=>S.fast=!S.fast,'fast'],
  ['Sortir 10 minerais du sac',takeOut],
  ['Ramener pioche et sac',recall],
- ['Recharger la mine',()=>{spawnMine();items.forEach(o=>o.sleep=false);}],
+ ['Recharger la mine',()=>{spawnMine(1+Math.floor(Math.random()*1e6));items.forEach(o=>o.sleep=false);send({t:'mine',seed:mineSeed});}],
  ['Retour au départ',()=>{rig.position.set(0,0,0);vel.set(0,0,0);}],
 ];
 
@@ -391,7 +395,7 @@ function damage(s){
   lastHit=t;s.hp-=S.giant?5:1;s.mesh.scale.setScalar(s.size*.88);
   setTimeout(()=>s.mesh.scale.setScalar(s.size),80);
   sound(900,.12);spawnDrops(s,3,false);
-  if(s.hp<=0){scene.remove(s.mesh);solids.splice(solids.indexOf(s),1);spawnDrops(s,8,true);items.forEach(o=>o.sleep=false);sound(300,.35);}
+  if(s.hp<=0){broken.add(s.id);send({t:'break',id:s.id,seed:mineSeed});scene.remove(s.mesh);solids.splice(solids.indexOf(s),1);spawnDrops(s,8,true);items.forEach(o=>o.sleep=false);sound(300,.35);}
   return true;
 }
 
@@ -461,6 +465,85 @@ function updateMachine(dt){
     work=0;const name=queue.shift();
     const o=addItem('ore',new V(M.x+Math.random()*.2-.1,.35,M.z+.6),name,ingotMesh(name));o.ingot=true;o.cool=4;o.v.set(0,.5,.3);sound(1800,.2);
   }
+}
+// multijoueur : le premier arrivé héberge, les autres le rejoignent
+const ROOM='filonvr-sv7k-mine',netLabel=document.getElementById('net');
+let PeerClass,peer,isHost=false,conns=[],netTime=0;const others=new Map();
+function send(msg,except){for(const c of conns)if(c!==except&&c.open)c.send(msg);}
+function breakRemote(id){
+  broken.add(id);const i=solids.findIndex(b=>b.id===id&&b.ore);
+  if(i>=0){scene.remove(solids[i].mesh);solids.splice(i,1);items.forEach(o=>o.sleep=false);}
+}
+function makeOther(){
+  const g=new THREE.Group(),body=monkey(false);body.scale.setScalar(.6);scene.add(body,g);
+  const hs=[0,1].map(()=>{const ball=ball3(.065,skin,0,0,0,g),arm=part(new THREE.CylinderGeometry(.03,.04,1,8),fur,0,0,0,g);return {ball,arm,obj:null,kind:''};});
+  return {g,body,hs,seen:0};
+}
+function removeOther(id){const o=others.get(id);if(o){scene.remove(o.g,o.body);others.delete(id);}}
+const num=a=>Array.isArray(a)&&a.length===3&&a.every(Number.isFinite);
+function showPose(m){
+  if(!num(m.p)||!Array.isArray(m.h)||typeof m.from!=='string')return;
+  let o=others.get(m.from);if(!o){if(others.size>=8)return;o=makeOther();others.set(m.from,o);}
+  o.seen=performance.now();
+  const head=new V(...m.p);o.body.position.set(head.x,head.y-.63,head.z);o.body.rotation.y=+m.y||0;
+  o.hs.forEach((h,i)=>{
+    const d=m.h[i];h.ball.visible=h.arm.visible=!!(d&&num(d.p));
+    let kind=d&&typeof d.k==='string'?d.k:'';
+    if(kind!==h.kind){
+      if(h.obj)o.g.remove(h.obj);h.obj=null;h.kind=kind;
+      const [type,name]=kind.split(':');
+      if(type==='pick')h.obj=makePick();else if(type==='bag')h.obj=makeBag();
+      else if(type==='ore'&&Object.hasOwn(ORES,name))h.obj=crystal({...ORES[name],name},.11);
+      if(h.obj)o.g.add(h.obj);
+    }
+    if(!h.ball.visible){if(h.obj)h.obj.visible=false;return;}
+    const p=new V(...d.p),sh=head.clone();sh.y-=.22;sh.x+=(i?1:-1)*.12*-Math.cos(o.body.rotation.y);sh.z+=(i?1:-1)*.12*Math.sin(o.body.rotation.y);
+    const dir=p.clone().sub(sh),len=dir.length()||.01;
+    h.ball.position.copy(p);h.arm.position.copy(sh).addScaledVector(dir,.5);h.arm.scale.y=len;h.arm.quaternion.setFromUnitVectors(new V(0,1,0),dir.normalize());
+    if(h.obj){h.obj.visible=true;h.obj.position.copy(p);if(Array.isArray(d.q)&&d.q.length===4)h.obj.quaternion.fromArray(d.q);}
+  });
+}
+function receive(m,c){
+  if(!m||typeof m!=='object')return;
+  if(isHost){m.from=c.peer;send(m,c);}
+  if(m.t==='pose')showPose(m);
+  else if(m.t==='break'&&m.seed===mineSeed)breakRemote(m.id);
+  else if(m.t==='mine'&&Number.isInteger(m.seed)&&m.seed>0)spawnMine(m.seed);
+  else if(m.t==='hello'&&!isHost&&Number.isInteger(m.seed)&&Array.isArray(m.broken)){spawnMine(m.seed);m.broken.forEach(breakRemote);}
+  else if(m.t==='bye')removeOther(m.id);
+}
+function wire(c){
+  c.on('open',()=>{conns.push(c);if(isHost)c.send({t:'hello',seed:mineSeed,broken:[...broken]});});
+  c.on('data',m=>receive(m,c));
+  c.on('close',()=>{
+    conns=conns.filter(x=>x!==c);
+    if(isHost){removeOther(c.peer);send({t:'bye',id:c.peer});}
+    else{[...others.keys()].forEach(removeOther);peer.destroy();setTimeout(join,1000+Math.random()*3000);}
+  });
+}
+function join(){
+  conns=[];isHost=false;netLabel.textContent='Connexion...';
+  peer=new PeerClass(ROOM);
+  peer.on('open',()=>{isHost=true;peer.on('connection',wire);});
+  peer.on('error',e=>{
+    if(e.type==='unavailable-id'){
+      peer.destroy();peer=new PeerClass();
+      peer.on('open',()=>wire(peer.connect(ROOM)));
+      peer.on('error',()=>{peer.destroy();setTimeout(join,3000);});
+    } else {netLabel.textContent='Hors ligne';peer.destroy();setTimeout(join,5000);}
+  });
+}
+import('https://cdn.jsdelivr.net/npm/peerjs@1.5.4/+esm').then(m=>{PeerClass=m.Peer||m.default;join();}).catch(()=>netLabel.textContent='Multijoueur indisponible');
+function updateNet(dt){
+  netTime+=dt;if(netTime<.066)return;netTime=0;
+  for(const [id,o] of others)if(performance.now()-o.seen>6000)removeOther(id);
+  if(peer&&peer.open)netLabel.textContent='Joueurs : '+(others.size+1);
+  const p=camera.getWorldPosition(new V()),fw=camera.getWorldDirection(new V());
+  send({t:'pose',from:peer?.id,p:p.toArray(),y:Math.atan2(fw.x,fw.z),h:['left','right'].map(side=>{
+    const h=hands.find(x=>x.side===side&&x.ball.visible);if(!h)return null;
+    const o=h.item;
+    return {p:h.ball.position.toArray(),k:o?o.type+(o.name?':'+o.name:''):'',q:o?o.m.quaternion.toArray():null};
+  })});
 }
 renderer.setAnimationLoop(()=>{
   const dt=Math.min(clock.getDelta(),.05),xr=renderer.xr.isPresenting;
@@ -567,7 +650,7 @@ renderer.setAnimationLoop(()=>{
     }
     o.tip=local;
   }
-  updateItems(dt);updateMachine(dt);updateSpam(dt);
+  updateItems(dt);updateMachine(dt);updateSpam(dt);updateNet(dt);
   {const p=camera.getWorldPosition(new V()),fw=camera.getWorldDirection(new V()).setY(0).normalize();
   self.position.set(p.x-fw.x*.08,p.y-1.05,p.z-fw.z*.08);self.rotation.y=Math.atan2(fw.x,fw.z);}
   torso.visible=xr;
