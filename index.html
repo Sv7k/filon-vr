@@ -51,7 +51,7 @@ function texture(base,vein,repeat=1){
     for(let j=0;j<6;j++){const r=6+Math.random()*16;g.lineTo(x+Math.cos(j)*r,y+Math.sin(j)*r);}g.fill();}
   const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(repeat,repeat);return t;
 }
-const mats={};
+const mats={},solids=[];
 function crackTexture(color){
   const c=document.createElement('canvas');c.width=c.height=256;const g=c.getContext('2d');
   const base=new THREE.Color(color);
@@ -120,7 +120,7 @@ function spawnMine(seed=mineSeed){
 spawnMine();
 
 const S={spam:false,fly:false,moon:false,fast:false,giant:false,stick:false};
-function hud(){document.getElementById('inv').textContent='v13 - dans le sac\n'+Object.entries(inv).map(([k,v])=>k+' : '+v).join('\n');draw();labelBags();}
+function hud(){document.getElementById('inv').textContent='v14 - dans le sac\n'+Object.entries(inv).map(([k,v])=>k+' : '+v).join('\n');draw();labelBags();}
 const ACTIONS=[
  ['Voler',()=>S.fly=!S.fly,'fly'],
  ['Dupliquer les matériaux',()=>{for(const k in inv)inv[k]*=2;}],
